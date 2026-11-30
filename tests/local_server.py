@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from aerospike_native.exceptions import ConnectionError as ClientConnectionError
 from aerospike_sdk import AerospikeError, DataSet, RecordNotFoundError
 from aerospike_sdk import ConnectionError as SdkConnectionError
 from aerospike_sdk.sync import ClusterDefinition
@@ -23,24 +24,13 @@ from langchain_aerospike_kv._io import check_write_results
 from langchain_aerospike_kv._schema import CHUNK_SIZE, root_id
 from tests._server import LiveStore, ServerSettings, reachable
 
-# SDK releases renamed their low-level client; local builds may use the old name.
-try:
-    from aerospike_native.exceptions import (
-        ConnectionError as _ClientConnectionError,
-    )
-except ImportError:
-    from aerospike_async.exceptions import (
-        ConnectionError as _ClientConnectionError,
-    )
-
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from aerospike_sdk.sync import Cluster, Session
 
-ClientConnectionError = _ClientConnectionError
 PACKAGE = Path(__file__).resolve().parents[1]
-IMAGE = "aerospike-server:dev"
+IMAGE = "aerospike/aerospike-server-enterprise:latest"
 OWNER_LABEL = "langchain.aerospike-kv.test-owner"
 logger = logging.getLogger(__name__)
 
@@ -55,16 +45,6 @@ def run(command: list[str], *, diagnostics: bool = False) -> str:
         command, check=True, capture_output=True, text=True
     )
     return (result.stdout + (result.stderr if diagnostics else "")).strip()
-
-
-def verify_stack(sdk_path: Path) -> None:
-    """Require the local SDK branch and already-present local server image."""
-    branch = run(["git", "-C", str(sdk_path), "branch", "--show-current"])
-    if branch != "aie/vector":
-        msg = f"Required local SDK branch is aie/vector, found {branch!r}."
-        raise RuntimeError(msg)
-    image_id = run(["docker", "image", "inspect", IMAGE, "--format", "{{.Id}}"])
-    logger.info("Verified SDK branch %s, local image %s", branch, image_id)
 
 
 def remove_owned_container(name: str, token: str) -> None:
@@ -87,7 +67,7 @@ def remove_owned_container(name: str, token: str) -> None:
 
 
 @contextmanager
-def owned_server(settings: ServerSettings) -> Iterator[None]:
+def owned_server(settings: ServerSettings, *, image: str = IMAGE) -> Iterator[None]:
     """Start an isolated file-backed local server and clean up only that server."""
     if settings.host != "127.0.0.1" or settings.namespace != "test_sc":
         msg = "--create requires 127.0.0.1 and test_sc; the host port may differ."
@@ -121,8 +101,10 @@ def owned_server(settings: ServerSettings) -> Iterator[None]:
                     "-p",
                     f"127.0.0.1:{settings.port}:3000",
                     "-v",
-                    f"{config}:/etc/aerospike/aerospike.conf:ro",
-                    IMAGE,
+                    f"{config}:/etc/aerospike/byte-store.conf:ro",
+                    image,
+                    "--config-file",
+                    "/etc/aerospike/byte-store.conf",
                 ]
             )
             yield
@@ -244,13 +226,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--create", action="store_true")
     parser.add_argument(
-        "--sdk-path",
-        type=Path,
-        default=PACKAGE.parent / "aerospike-client-python-sdk",
+        "--image",
+        default=IMAGE,
+        help="Already-present SC/MRT-capable server image used only with --create.",
     )
     parser.add_argument("--command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    verify_stack(args.sdk_path)
     settings = ServerSettings.from_env()
     command = args.command or [
         sys.executable,
@@ -259,7 +240,7 @@ def main() -> int:
         "tests/integration_tests",
         "--require-live",
     ]
-    with server_lifecycle(settings, created=args.create):
+    with server_lifecycle(settings, created=args.create, image=args.image):
         with connect_ready(settings, created=args.create) as cluster:
             capability_probe(cluster.create_session(), settings)
         return subprocess.run(  # noqa: S603 - intentional caller-supplied test command
@@ -268,10 +249,12 @@ def main() -> int:
 
 
 @contextmanager
-def server_lifecycle(settings: ServerSettings, *, created: bool) -> Iterator[None]:
+def server_lifecycle(
+    settings: ServerSettings, *, created: bool, image: str = IMAGE
+) -> Iterator[None]:
     """Keep adopted resources alive and scope ownership of created resources."""
     if created:
-        with owned_server(settings):
+        with owned_server(settings, image=image):
             yield
     else:
         yield

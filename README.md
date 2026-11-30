@@ -11,17 +11,18 @@ up to 8 MiB, in a caller-provisioned Aerospike strong-consistency (SC)
 namespace using conditional record operations and multi-record transactions (MRT).
 
 - Distribution: `langchain-aerospike-kv`; import: `langchain_aerospike_kv`.
-- Client: `aerospike-sdk`, **not** the legacy `aerospike` Python client.
+- Client: `aerospike-sdk==1.0.0`, **not** the legacy `aerospike` Python client.
 - [Design and schema guide](DESIGN.md): decisions, costs, and validation limits.
 - [Schema reference](SCHEMA.md): condensed on-disk contract derived from the guide.
 
 ## Prerequisites
 
-Use an SDK/server combination that supports synchronous sessions, typed query
-expressions, and MRT. A licensed, SC/MRT-capable server build, an operational
-SC namespace, and an active roster are required. An image name or an open TCP
-port does not establish these capabilities; Community Edition is not a
-substitute for an SC-capable distribution.
+The integration pins the latest stable SDK release, `aerospike-sdk==1.0.0`,
+from PyPI. No vector features, development branch, or SDK source checkout is
+required. A licensed SC/MRT-capable Aerospike Database 8 or newer server build,
+an operational SC namespace, and an active roster are required. An image name
+or an open TCP port does not establish these capabilities; Community Edition
+is not a substitute for an SC-capable distribution.
 
 The constructor inspects **every discovered node** using the `build` and
 `namespace/<namespace>` info commands. The caller needs permission for those
@@ -30,27 +31,30 @@ It fails closed on unsuitable or unverifiable configuration: no AP fallback.
 The configured record limit must be at least 69,632 bytes; the local test
 configuration uses 1 MiB. Original-key metadata must also fit the root record.
 See [configuration checks](DESIGN.md#configuration-and-security).
+Namespace names must fit in 31 UTF-8 bytes and set names in 63 UTF-8 bytes.
+Both must be nonempty and NUL-free; names are validated before any server I/O.
 
 ### Optional local Docker server
 
 An operator must first provision a licensed SC/MRT-capable distribution and
 its configuration. Set `AEROSPIKE_CONFIG` to the absolute path of that
 configuration and `AEROSPIKE_SERVER_IMAGE` to the appropriate image. The
-released reference `aerospike/aerospike-server` below is a naming default,
-**not a claim that its default image supports SC**. Supply any license
+released reference `aerospike/aerospike-server-enterprise:latest` below must
+support SC/MRT with your license and configuration. Supply any license
 mounts/options required by your distribution before the image argument.
 
 ```bash
-docker run --detach --name langchain-aerospike --ulimit nofile=65536:65536 --publish 127.0.0.1:3000:3000 --mount "type=bind,src=${AEROSPIKE_CONFIG:?Set an absolute SC config path},dst=/etc/aerospike/aerospike.conf,readonly" "${AEROSPIKE_SERVER_IMAGE:-aerospike/aerospike-server}"
+docker run --detach --name langchain-aerospike --ulimit nofile=65536:65536 --publish 127.0.0.1:3000:3000 --mount "type=bind,src=${AEROSPIKE_CONFIG:?Set an absolute SC config path},dst=/etc/aerospike/byte-store.conf,readonly" "${AEROSPIKE_SERVER_IMAGE:-aerospike/aerospike-server-enterprise:latest}" --config-file /etc/aerospike/byte-store.conf
 ```
 
 For an isolated one-node test instance,
 [`tests/integration_tests/aerospike.conf`](tests/integration_tests/aerospike.conf)
 shows file-backed storage, `test_sc`, replication factor 1,
 `strong-consistency true`, `max-record-size 1M`, `mrt-duration 10`, and a
-loopback advertised client address. It is unauthenticated test configuration,
-not a production template. Preserve a writable data directory and use a
-client-reachable advertised address/port when changing the topology.
+loopback advertised client address. Its 256 MiB write cache provides headroom
+for the large-value race tests on local disks. It is unauthenticated test
+configuration, not a production template. Preserve a writable data directory
+and use a client-reachable advertised address/port when changing the topology.
 
 On **only a newly created isolated test instance**, initialize the roster
 after startup. With a separate Aerospike tools installation, read the node ID,
@@ -68,8 +72,8 @@ Wait for zero unavailable/dead partitions and no stop-writes conditions.
 Never apply these roster changes to an existing cluster; its operator owns
 roster administration. Server images need not contain `asinfo`, `aql`, or
 `asadm`: install tools separately or use an appropriately networked tools
-container. The Docker template above was not validated against a released
-image; functional testing used a local, file-backed Enterprise SC instance.
+container. The local test helper uses the same read-only custom-config mount
+and server arguments, leaving the image's generated default config writable.
 
 ## Quickstart
 
@@ -134,7 +138,9 @@ with ClusterDefinition(host, port).connect() as cluster:
 The example chooses a unique set and deletes only its own keys. For persistent
 application data, choose a stable set exclusively owned by this schema.
 Reuse one cluster per process; the caller closes it only after all sync/async
-operations finish. The store has no connection ownership or `close()` method.
+operations finish. A closed caller-owned cluster raises the SDK's
+`RuntimeError`, not a cache miss. The store has no connection ownership or
+`close()` method.
 Async methods are the base class's executor-backed wrappers, not a separate
 native-async SDK client. In an existing event loop, `await use_async(store)`
 instead of calling `asyncio.run`. Construction performs synchronous server
@@ -232,18 +238,19 @@ serialization, `CacheBackedEmbeddings` cache reuse across store instances, and
 test embeddings and an in-memory vector index; Aerospike persists the embedding
 cache and parent documents. No model API credentials are needed.
 
-`make local_server` verifies the prescribed local stack, adopts the existing
+`make local_server` uses the installed SDK release and adopts the existing
 server without changing its roster or stopping it, proves MRT commit/abort/
-cleanup in its own set, and runs strict live tests. It is a maintainer-only
-helper requiring separately provisioned local SDK/server builds; ordinary
-installation and `make integration_tests` do not require sibling checkouts.
-Use `SERVER_ARGS="--sdk-path /absolute/path/to/sdk"` if that SDK checkout is
-not adjacent to this repository. For a new isolated
-temporary file-backed instance on a free port, use:
+cleanup in its own set, and runs strict live tests. Adoption needs neither
+Docker nor an SDK source checkout. For a new isolated temporary file-backed
+instance on a free port, first provision the SC/MRT-capable image locally, then use:
 
 ```bash
 AEROSPIKE_PORT=3100 make local_server SERVER_ARGS=--create
 ```
+
+Creation defaults to `aerospike/aerospike-server-enterprise:latest`; override it
+with `SERVER_ARGS="--create --image <your-sc-capable-image>"`. The image must
+already be present and licensed/configured for SC/MRT; the helper never pulls it.
 
 The helper initializes only that new server's roster, never pulls an image,
 and stops/removes only its token-owned container. It refuses an occupied

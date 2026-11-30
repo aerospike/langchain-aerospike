@@ -61,9 +61,8 @@ _INLINE_LAYOUT = Exp.and_(
 class AerospikeByteStore(ByteStore):
     """Byte-store interface backed by a caller-owned synchronous SDK session.
 
-    !!! warning "Experimental integration"
-        Requires an operational SC/MRT namespace and a compatible SDK/server.
-        Validate the combination in your deployment before production use.
+    Requires an operational SC/MRT namespace on Aerospike Database 8 or newer
+    and the released `aerospike-sdk` dependency. No vector features are used.
 
     The caller owns the process-level cluster/client and its shutdown. Construction
     checks the existing cluster's SC/MRT configuration, but neither opens a

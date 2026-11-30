@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, cast
 
 import pytest
-from aerospike_sdk import AerospikeError, ResultCode
 from aerospike_sdk.sync import ClusterDefinition
 from langchain_classic.storage import create_kv_docstore
 from langchain_core.documents import Document
@@ -274,6 +273,5 @@ def test_closed_caller_cluster_is_an_error(
         )
     finally:
         cluster.close()
-    with pytest.raises(AerospikeError) as failure:
+    with pytest.raises(RuntimeError, match="not connected"):
         store.mget(["absent"])
-    assert failure.value.result_code != ResultCode.KEY_NOT_FOUND_ERROR

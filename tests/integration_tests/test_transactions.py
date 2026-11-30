@@ -144,7 +144,7 @@ def test_real_per_row_error_aborts_successful_rows(
         assert observed.count(ResultCode.MRT_BLOCKED) == 5
         assert store.mget(["first", "locked"]) == [b"old-first", b"old-locked"]
         assert live_store.snapshot() == before
-        held.rollback()
+        held.abort()
     store.mset([("locked", b"released")])
     assert store.mget(["locked"]) == [b"released"]
 

@@ -236,6 +236,13 @@ but **does perform network info inspection**. It reads no environment
 configuration. A `TransactionalSession` is rejected rather than silently
 joining an application transaction.
 
+Names are validated before network inspection: the namespace is limited to
+31 UTF-8 bytes and the set name to 63 UTF-8 bytes. Both must be nonempty and
+NUL-free; namespaces must also exclude info-command delimiters. These are
+byte limits, not character counts (see [Aerospike system limits](https://aerospike.com/docs/database/reference/limitations)).
+The dependency is pinned to the released `aerospike-sdk==1.0.0`; this byte
+store uses no vector features and requires no SDK development branch.
+
 For each discovered node, construction requires:
 
 - A decimal server build major of at least 8 (a capability gate, not a full
@@ -322,8 +329,10 @@ maximum transaction latency.
 
 ## Validation evidence and limits
 
-The preceding implementation test pass recorded 123 network-disabled unit
-tests and 78 real SC integration tests passing with zero skips. The suite
+Release-SDK validation on 2026-11-30 recorded 163 network-disabled unit
+tests and 107 real SC integration tests passing with zero skips, using
+`aerospike-sdk==1.0.0`, `aerospike-native==1.0.0`, Python 3.12, and the
+released Enterprise server image reporting build `8.1.2.5`. The suite
 subclasses unchanged sync/async standard contract tests and exercises real
 `create_kv_docstore` composition. Focused tests cover exact 8 MiB/129-record
 commit, numeric chunk order, grow/shrink/delete cleanup, never-expire writes,
@@ -332,8 +341,8 @@ and literal Unicode/NUL prefix semantics.
 
 These are single-node, file-backed Enterprise SC functional checks, not
 production SC/MRT, failover, process-crash recovery, performance, or
-released-image compatibility claims. A successful constructor is not a
-deployment certification. Validate your licensed build, SDK, ACL/TLS,
+compatibility certification for other SDK/server releases. A successful
+constructor is not a deployment certification. Validate your licensed build, SDK, ACL/TLS,
 roster, storage, transaction-duration headroom, and failure behavior in
 your deployment. The repository commands in [README.md](README.md#repository-development)
 include `--require-live` to prevent an unreachable server becoming a

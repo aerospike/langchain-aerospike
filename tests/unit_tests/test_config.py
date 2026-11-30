@@ -58,6 +58,35 @@ def test_namespace_delimiters_rejected(namespace: str) -> None:
         validate_names(namespace, "unit")
 
 
+@pytest.mark.parametrize(
+    ("namespace", "set_name"),
+    [
+        ("n" * 31, "s" * 63),
+        ("\u00e9" * 15 + "n", "\u00e9" * 31 + "s"),
+    ],
+)
+def test_name_byte_limits_inclusive(namespace: str, set_name: str) -> None:
+    validate_names(namespace, set_name)
+
+
+@pytest.mark.parametrize(
+    ("namespace", "set_name", "message"),
+    [
+        ("n" * 32, "unit", "Namespace cannot exceed 31 UTF-8 bytes"),
+        ("\u00e9" * 16, "unit", "Namespace cannot exceed 31 UTF-8 bytes"),
+        ("test_sc", "s" * 64, "set_name cannot exceed 63 UTF-8 bytes"),
+        ("test_sc", "\u00e9" * 32, "set_name cannot exceed 63 UTF-8 bytes"),
+    ],
+)
+def test_oversized_names_rejected_before_io(
+    namespace: str, set_name: str, message: str
+) -> None:
+    session = mock_session()
+    with pytest.raises(ValueError, match=message):
+        AerospikeByteStore(session, namespace=namespace, set_name=set_name)
+    assert not session.mock_calls
+
+
 def test_constructor_retains_caller_session_without_connect_or_close() -> None:
     session = mock_session()
     store = AerospikeByteStore(session, namespace="test_sc", set_name="unit")

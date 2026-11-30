@@ -2,42 +2,28 @@ from __future__ import annotations
 
 import json
 import subprocess
-from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
 import pytest
+from aerospike_native.exceptions import ConnectionError as ClientConnectionError
 from aerospike_sdk import InvalidNodeError, RecordNotFoundError
 
 from tests import local_server
 from tests._server import ServerSettings
 
-ClientConnectionError = local_server.ClientConnectionError
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
-
-def test_stack_verification_rejects_wrong_sdk_branch(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    run = MagicMock(return_value="main")
-    monkeypatch.setattr(local_server, "run", run)
-    with pytest.raises(RuntimeError, match="Required local SDK branch"):
-        local_server.verify_stack(tmp_path)
-    assert run.call_count == 1  # No fallback install or image pull.
-
-
-def test_main_uses_adjacent_sdk_from_standalone_root(
+def test_main_adopts_without_sdk_checkout_or_docker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    verify = MagicMock(side_effect=RuntimeError("stop before connecting"))
-    monkeypatch.setattr(local_server, "verify_stack", verify)
+    connect = MagicMock(side_effect=RuntimeError("stop before connecting"))
+    run = MagicMock()
+    monkeypatch.setattr(local_server, "connect_ready", connect)
+    monkeypatch.setattr(local_server, "run", run)
     monkeypatch.setattr("sys.argv", ["tests.local_server"])
     with pytest.raises(RuntimeError, match="stop before connecting"):
         local_server.main()
-    verify.assert_called_once_with(
-        local_server.PACKAGE.parent / "aerospike-client-python-sdk"
-    )
+    connect.assert_called_once_with(ServerSettings.from_env(), created=False)
+    run.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -120,8 +106,9 @@ def test_owned_server_refuses_an_occupied_port(monkeypatch: pytest.MonkeyPatch) 
     run.assert_not_called()
 
 
+@pytest.mark.parametrize("image", [local_server.IMAGE, "custom-sc-server:test"])
 def test_child_failure_still_cleans_only_created_server(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, image: str
 ) -> None:
     run = MagicMock()
     cleanup = MagicMock()
@@ -131,12 +118,13 @@ def test_child_failure_still_cleans_only_created_server(
     message = "child failed"
     with (
         pytest.raises(RuntimeError, match="child failed"),
-        local_server.owned_server(ServerSettings(port=3100)),
+        local_server.owned_server(ServerSettings(port=3100), image=image),
     ):
         raise RuntimeError(message)
     command = run.call_args_list[0].args[0]
     assert command[:4] == ["docker", "run", "-d", "--pull=never"]
-    assert command[-1] == local_server.IMAGE
+    assert command[-3:] == [image, "--config-file", "/etc/aerospike/byte-store.conf"]
+    assert any(arg.endswith(":/etc/aerospike/byte-store.conf:ro") for arg in command)
     assert "127.0.0.1:3100:3000" in command
     assert "nofile=65536:65536" in command
     assert not any("--device" in arg or "--privileged" in arg for arg in command)

@@ -98,7 +98,7 @@ def test_inline_batch_failure_does_not_roll_back_other_successful_keys(
         first = None if deleting else b"committed"
         assert store.mget(["first", "locked"]) == [first, b"old"]
         assert len(live_store.rows()) == (1 if deleting else 2)
-        held.rollback()
+        held.abort()
     store.mset([("locked", b"after")])
     assert store.mget(["first", "locked"]) == [first, b"after"]
 

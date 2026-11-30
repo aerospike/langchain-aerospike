@@ -10,17 +10,24 @@ if TYPE_CHECKING:
     from aerospike_sdk.sync import Session
 
 MRT_SERVER_MAJOR = 8
+MAX_NAMESPACE_BYTES = 31
+MAX_SET_NAME_BYTES = 63
 
 
 def validate_names(namespace: str, set_name: str) -> None:
-    for name in (namespace, set_name):
+    for field, name, limit in (
+        ("Namespace", namespace, MAX_NAMESPACE_BYTES),
+        ("set_name", set_name, MAX_SET_NAME_BYTES),
+    ):
         if not isinstance(name, str):
             msg = "Namespace and set_name must be strings."
             raise TypeError(msg)
         if not name or "\0" in name:
             msg = "Namespace and set_name must be nonempty and NUL-free."
             raise ValueError(msg)
-        name.encode("utf-8")
+        if len(name.encode("utf-8")) > limit:
+            msg = f"{field} cannot exceed {limit} UTF-8 bytes."
+            raise ValueError(msg)
     # The namespace is interpolated into read-only info commands.
     if any(character in namespace for character in ";:=/\r\n"):
         msg = "Namespace contains an info-command delimiter."
