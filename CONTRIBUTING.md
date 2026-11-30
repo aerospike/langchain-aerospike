@@ -18,6 +18,39 @@ Thank you for your interest in contributing to this Aerospike project! We welcom
 
 ## Development Setup
 
+Run Python development commands from the repository root. No LangChain
+monorepo checkout is needed:
+
+```bash
+uv sync --all-groups --locked
+make test
+make lint
+make type
+make build
+```
+
+Unit tests disable network sockets. Live tests require a separately provisioned
+SC/MRT-capable Aerospike namespace; see the [README](README.md) for requirements
+and `make integration_tests` usage. Do not run live tests against production.
+
+### Dependency license review
+
+The PR license scan flags two transitive runtime dependencies in `uv.lock`:
+
+- `certifi` (`MPL-2.0`), required by `langchain-core` directly and through
+  its HTTP dependencies.
+- `orjson` (`MPL-2.0 AND (Apache-2.0 OR MIT)`), required through
+  `langchain-core` -> `langsmith`.
+
+Inspect the current paths with
+`uv tree --locked --invert --package certifi --package orjson`.
+Neither package is imported directly by this integration, but both are required
+by the upstream dependency graph; removing lock entries does not remove them
+from installations. Organization license-policy approval or an upstream-supported
+replacement is still required before these findings can be closed. No exception
+is granted by this document. Do not disable TLS verification or downgrade to
+outdated dependencies to bypass the scan.
+
 ### Repo Tooling
 
 Linting will be run on PRs; you can save yourself some time and annoyance by linting as you write.
