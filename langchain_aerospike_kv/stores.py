@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import partial
+from threading import Lock
 from typing import TYPE_CHECKING
 
 from aerospike_sdk import (
@@ -11,6 +12,7 @@ from aerospike_sdk import (
     Exp,
     QueryHint,
 )
+from aerospike_sdk.policy import Settings
 from aerospike_sdk.sync import TransactionalSession
 from langchain_core.stores import ByteStore
 
@@ -45,10 +47,12 @@ from langchain_aerospike_kv._schema import (
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
 
+    from aerospike_sdk.policy import Behavior
     from aerospike_sdk.sync import Session
     from aerospike_sdk.sync.operations.query import WriteSegmentBuilder
 
 
+_INLINE_BEHAVIOR_LOCK = Lock()
 _INLINE_LAYOUT = Exp.and_(
     [
         Exp.eq(Exp.int_bin("kind"), Exp.int_val(0)),
@@ -58,11 +62,26 @@ _INLINE_LAYOUT = Exp.and_(
 )
 
 
+def _inline_behavior(parent: Behavior) -> Behavior:
+    # The SDK retains children and registers them by name. Key the reserved
+    # name by parent identity, since distinct parents can have the same name.
+    name = f"_langchain_aerospike_kv_inline_{id(parent):x}"
+    with _INLINE_BEHAVIOR_LOCK:
+        for child in parent.children:
+            if child.name == name:
+                return child
+        # The SDK treats guarded replaces and deletes as retryable. After a
+        # lost reply, a replay could mutate another writer's newer inline value.
+        return parent.derive_with_changes(
+            name, writes_retryable=Settings(max_retries=0)
+        )
+
+
 class AerospikeByteStore(ByteStore):
     """Byte-store interface backed by a caller-owned synchronous SDK session.
 
-    Requires an operational SC/MRT namespace on Aerospike Database 8 or newer
-    and the released `aerospike-sdk` dependency. No vector features are used.
+    Requires an operational SC/MRT namespace on Aerospike Database 8.2.0 or
+    newer, the released SDK's support floor. No vector features are used.
 
     The caller owns the process-level cluster/client and its shutdown. Construction
     checks the existing cluster's SC/MRT configuration, but neither opens a
@@ -106,6 +125,7 @@ class AerospikeByteStore(ByteStore):
         self._record_limit = namespace_record_limit(session, namespace)
         self._session = session
         self._dataset = DataSet.of(namespace, set_name)
+        self._inline_session = session.session_for(_inline_behavior(session.behavior))
 
     def mget(self, keys: Sequence[str]) -> list[bytes | None]:
         """Get values in input order, returning `None` for missing keys.
@@ -198,7 +218,7 @@ class AerospikeByteStore(ByteStore):
     ) -> set[int]:
         builder: WriteSegmentBuilder | None = None
         for key, value in native:
-            owner = self._session if builder is None else builder
+            owner = self._inline_session if builder is None else builder
             identifier = self._dataset.id(root_id(key))
             if value is None:
                 builder = owner.delete(identifier).with_durable_delete()

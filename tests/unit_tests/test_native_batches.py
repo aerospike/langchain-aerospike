@@ -7,16 +7,17 @@ from aerospike_sdk import AerospikeError, RecordResult, ResultCode
 
 from langchain_aerospike_kv import AerospikeByteStore
 from langchain_aerospike_kv._io import conditional_conflicts
-from langchain_aerospike_kv._schema import CHUNK_SIZE
+from langchain_aerospike_kv._schema import CHUNK_SIZE, root_id
 from tests.unit_tests._helpers import DATASET, mock_session, row, stream
 
 
 def batch_store() -> tuple[AerospikeByteStore, MagicMock, MagicMock]:
     session = mock_session()
     store = AerospikeByteStore(session, namespace="test_sc", set_name="unit")
+    inline = session.session_for.return_value
     builder = MagicMock()
     for method in ("insert", "replace", "delete"):
-        getattr(session, method).return_value = builder
+        getattr(inline, method).return_value = builder
     for method in (
         "insert",
         "replace",
@@ -48,24 +49,41 @@ def test_inline_batches_are_native_and_each_existing_root_is_guarded(
     *, deleting: bool
 ) -> None:
     store, session, builder = batch_store()
+    inline = session.session_for.return_value
     count = 3
     result = stream([row(index=i) for i in reversed(range(count))])
     builder.execute.return_value = result
     if deleting:
         store.mdelete(["a", "b", "c", "a"])
+        inline.delete.assert_called_once_with(store._dataset.id(root_id("a")))
         assert builder.with_durable_delete.call_count == 3
     else:
         store.mset([("a", b"new"), ("b", b"created"), ("c", b"new")])
         builder.insert.assert_not_called()
+        inline.replace.assert_called_once_with(store._dataset.id(root_id("a")))
         assert builder.put.call_count == 3
     assert builder.where.call_count == 3
     builder.with_txn.assert_called_once_with(None)
     builder.include_missing_keys.assert_called_once()
     builder.fail_on_filtered_out.assert_called_once()
+    session.replace.assert_not_called()
+    session.delete.assert_not_called()
     session.get.assert_not_called()
     session.query.assert_not_called()
     session.do_in_transaction.assert_not_called()
     result.close.assert_called_once()
+
+
+def test_inline_session_is_reused_for_replace_and_delete() -> None:
+    store, session, builder = batch_store()
+    inline = session.session_for.return_value
+    builder.execute.side_effect = [stream([row()]), stream([row()])]
+    store.mset([("key", b"value")])
+    store.mdelete(["key"])
+    session.session_for.assert_called_once()
+    inline.replace.assert_called_once()
+    inline.delete.assert_called_once()
+    assert builder.execute.call_count == 2
 
 
 def test_only_chunked_keys_and_new_large_values_enter_mrt(

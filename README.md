@@ -11,18 +11,22 @@ up to 8 MiB, in a caller-provisioned Aerospike strong-consistency (SC)
 namespace using conditional record operations and multi-record transactions (MRT).
 
 - Distribution: `langchain-aerospike-kv`; import: `langchain_aerospike_kv`.
-- Client: `aerospike-sdk==1.0.0`, **not** the legacy `aerospike` Python client.
+- Client: `aerospike-sdk==1.1.0`, **not** the legacy `aerospike` Python client.
 - [Design and schema guide](DESIGN.md): decisions, costs, and validation limits.
 - [Schema reference](SCHEMA.md): condensed on-disk contract derived from the guide.
 
 ## Prerequisites
 
-The integration pins the latest stable SDK release, `aerospike-sdk==1.0.0`,
-from PyPI. No vector features, development branch, or SDK source checkout is
-required. A licensed SC/MRT-capable Aerospike Database 8 or newer server build,
-an operational SC namespace, and an active roster are required. An image name
-or an open TCP port does not establish these capabilities; Community Edition
-is not a substitute for an SC-capable distribution.
+The integration pins the [released `aerospike-sdk==1.1.0`](https://github.com/aerospike/aerospike-client-python-sdk/releases/tag/v1.1.0)
+from PyPI, which depends on `aerospike-native==1.1.0`. Use a licensed
+SC/MRT-capable Aerospike Database **8.2.0 or later** (the SDK's support floor),
+an operational SC namespace, and an active roster. An image name or an open TCP
+port does not establish these capabilities; Community Edition is not a substitute
+for an SC-capable distribution.
+
+The SDK's vector and Top-K features require **8.2.1 or later on every node**.
+This byte store does not use those features and needs no vector preview branch,
+SDK source checkout, or vector capability checks.
 
 The constructor inspects **every discovered node** using the `build` and
 `namespace/<namespace>` info commands. The caller needs permission for those
@@ -38,13 +42,12 @@ Both must be nonempty and NUL-free; names are validated before any server I/O.
 
 An operator must first provision a licensed SC/MRT-capable distribution and
 its configuration. Set `AEROSPIKE_CONFIG` to the absolute path of that
-configuration and `AEROSPIKE_SERVER_IMAGE` to the appropriate image. The
-released reference `aerospike/aerospike-server-enterprise:latest` below must
-support SC/MRT with your license and configuration. Supply any license
-mounts/options required by your distribution before the image argument.
+configuration. Override the reference `aerospike/aerospike-server-enterprise:8.2.1.0`
+with `AEROSPIKE_SERVER_IMAGE` if needed. Supply any license mounts/options
+required by your distribution before the image argument.
 
 ```bash
-docker run --detach --name langchain-aerospike --ulimit nofile=65536:65536 --publish 127.0.0.1:3000:3000 --mount "type=bind,src=${AEROSPIKE_CONFIG:?Set an absolute SC config path},dst=/etc/aerospike/byte-store.conf,readonly" "${AEROSPIKE_SERVER_IMAGE:-aerospike/aerospike-server-enterprise:latest}" --config-file /etc/aerospike/byte-store.conf
+docker run --detach --name langchain-aerospike --ulimit nofile=65536:65536 --publish 127.0.0.1:3000:3000 --mount "type=bind,src=${AEROSPIKE_CONFIG:?Set an absolute SC config path},dst=/etc/aerospike/byte-store.conf,readonly" "${AEROSPIKE_SERVER_IMAGE:-aerospike/aerospike-server-enterprise:8.2.1.0}" --config-file /etc/aerospike/byte-store.conf
 ```
 
 For an isolated one-node test instance,
@@ -137,8 +140,9 @@ with ClusterDefinition(host, port).connect() as cluster:
 
 The example chooses a unique set and deletes only its own keys. For persistent
 application data, choose a stable set exclusively owned by this schema.
-Reuse one cluster per process; the caller closes it only after all sync/async
-operations finish. A closed caller-owned cluster raises the SDK's
+Reuse one cluster per process and keep store instances for repeated use.
+The caller closes the cluster only after all sync/async operations finish.
+A closed caller-owned cluster raises the SDK's
 `RuntimeError`, not a cache miss. The store has no connection ownership or
 `close()` method.
 Async methods are the base class's executor-backed wrappers, not a separate
@@ -184,8 +188,8 @@ that reconstructs Python objects as a separate trust boundary.
 | Value size | `bytes` only; 0 through 8,388,608 bytes inclusive |
 | Physical layout | Up to 65,536 bytes inline; larger values use 2 through 128 fixed-position chunks |
 | Mutation groups | Up to 128 candidate keys and 8 MiB of new payload; chunked MRT work splits to enforce a 4,096-record write budget; **no cross-key isolation or rollback**, even within a group |
-| Inline mutations | One native dispatch, no old-root lookup; atomic kind/format/key/count guard prevents overwriting chunked roots; missing roots can be created and missing deletes are no-ops |
-| Native mutation batches | Implicit MRT disabled; no successful-key replay when another key fails; chunked values and definite-conflict recovery use MRT |
+| Inline mutations | One native dispatch with SDK command retries disabled, no old-root lookup; atomic kind/format/key/count guard prevents overwriting chunked roots; missing roots can be created and missing deletes are no-ops |
+| Native mutation batches | Implicit MRT disabled; the store does not replay successful keys when another key fails; chunked values and definite-conflict recovery use MRT |
 | Read batches | Up to 128 roots per dispatch; chunk reconstruction retains 16-key memory windows and 128-record physical batches |
 | Expiry | Explicit never-expire writes; no TTL option is introduced |
 | Enumeration cost | Full-set query, including chunk population; server-side root/prefix filter, key-only network projection; no secondary index |
@@ -199,12 +203,15 @@ Invalid input/configuration and corrupt reads raise errors. An inline overwrite/
 can repair a recognized inline root's corrupt old payload/UUID without decoding
 it; unknown layouts and key mismatches still fail closed.
 Infrastructure, authorization, transaction, and per-row failures propagate;
-they are not converted to cache misses. Concurrent chunked reads either return
-a complete value, retry, or fail explicitly. Any multi-key mutation can partially
-succeed, including within one batch. This removes the previous group-rollback
-behavior. RedisStore's default transactional pipeline additionally prevents
-interleaved batch execution; native Aerospike batches do not promise that
-cross-key visibility. See the
+they are not converted to cache misses. A lost reply can still leave an inline
+mutation's outcome unknown; the store does not resend it over a potentially newer
+value. Reads and explicit MRT use the caller's session behavior. The SDK can
+still retry a retryable in-doubt commit on the same transaction. Concurrent
+chunked reads either return a complete value, retry, or fail explicitly. Any
+multi-key mutation can partially succeed, including within one batch. This
+removes the previous group-rollback behavior. RedisStore's default transactional
+pipeline additionally prevents interleaved batch execution; native Aerospike
+batches do not promise that cross-key visibility. See the
 [design](DESIGN.md#transactions-and-reads) for retry and corruption behavior.
 
 ## Repository development
@@ -235,8 +242,9 @@ always fails. Do not treat an all-skipped integration run as validation.
 The live suite exercises upstream sync/async store contracts, document
 serialization, `CacheBackedEmbeddings` cache reuse across store instances, and
 `MultiVectorRetriever` loading chunked parent documents. It uses deterministic
-test embeddings and an in-memory vector index; Aerospike persists the embedding
-cache and parent documents. No model API credentials are needed.
+test embeddings and LangChain's `InMemoryVectorStore` for child search;
+Aerospike persists only the embedding cache and parent document bytes. No model
+API credentials are needed.
 
 `make local_server` uses the installed SDK release and adopts the existing
 server without changing its roster or stopping it, proves MRT commit/abort/
@@ -248,7 +256,7 @@ instance on a free port, first provision the SC/MRT-capable image locally, then 
 AEROSPIKE_PORT=3100 make local_server SERVER_ARGS=--create
 ```
 
-Creation defaults to `aerospike/aerospike-server-enterprise:latest`; override it
+Creation defaults to `aerospike/aerospike-server-enterprise:8.2.1.0`; override it
 with `SERVER_ARGS="--create --image <your-sc-capable-image>"`. The image must
 already be present and licensed/configured for SC/MRT; the helper never pulls it.
 

@@ -79,9 +79,10 @@ def test_single_inline_mutation_is_conditional_and_not_transactional(
 ) -> None:
     session = mock_session()
     store = AerospikeByteStore(session, namespace="test_sc", set_name="unit")
+    inline = session.session_for.return_value
     bins, _ = encode_value("key", b"old")
     session.get.return_value = MagicMock(bins=bins, generation=17)
-    builder = session.delete.return_value if deleting else session.replace.return_value
+    builder = inline.delete.return_value if deleting else inline.replace.return_value
     for method in (
         "ensure_generation_is",
         "where",
@@ -104,6 +105,8 @@ def test_single_inline_mutation_is_conditional_and_not_transactional(
         builder.never_expire.assert_called_once()
     session.get.assert_not_called()
     session.query.assert_not_called()
+    session.replace.assert_not_called()
+    session.delete.assert_not_called()
     builder.ensure_generation_is.assert_not_called()
     builder.where.assert_called_once()
     builder.with_txn.assert_called_once_with(None)
@@ -119,7 +122,8 @@ def test_missing_inline_root_is_created_or_ignored_without_a_read(
 ) -> None:
     session = mock_session()
     store = AerospikeByteStore(session, namespace="test_sc", set_name="unit")
-    builder = session.delete.return_value if deleting else session.replace.return_value
+    inline = session.session_for.return_value
+    builder = inline.delete.return_value if deleting else inline.replace.return_value
     for method in (
         "put",
         "never_expire",
@@ -133,11 +137,11 @@ def test_missing_inline_root_is_created_or_ignored_without_a_read(
     builder.execute.return_value = stream([missing() if deleting else row()])
     if deleting:
         store.mdelete(["key"])
-        session.insert.assert_not_called()
-        session.delete.assert_called_once()
+        inline.insert.assert_not_called()
+        inline.delete.assert_called_once()
     else:
         store.mset([("key", b"new")])
-        session.replace.assert_called_once_with(store._dataset.id(root_id("key")))
+        inline.replace.assert_called_once_with(store._dataset.id(root_id("key")))
     session.get.assert_not_called()
     session.query.assert_not_called()
     session.do_in_transaction.assert_not_called()
@@ -147,7 +151,8 @@ def test_missing_inline_root_is_created_or_ignored_without_a_read(
 def test_chunked_old_root_falls_back_to_transaction(*, deleting: bool) -> None:
     session = mock_session()
     store = AerospikeByteStore(session, namespace="test_sc", set_name="unit")
-    builder = session.delete.return_value if deleting else session.replace.return_value
+    inline = session.session_for.return_value
+    builder = inline.delete.return_value if deleting else inline.replace.return_value
     for method in (
         "put",
         "never_expire",
@@ -168,6 +173,7 @@ def test_chunked_old_root_falls_back_to_transaction(*, deleting: bool) -> None:
     else:
         store.mset([("key", b"new")])
     session.do_in_transaction.assert_called_once()
+    inline.do_in_transaction.assert_not_called()
     session.get.assert_not_called()
     session.query.assert_not_called()
 
@@ -190,7 +196,7 @@ def test_definite_conditional_conflict_falls_back_to_fresh_mrt(
     session.get.return_value = MagicMock(
         bins=encode_value("key", b"old")[0], generation=1
     )
-    builder = session.replace.return_value
+    builder = session.session_for.return_value.replace.return_value
     for method in (
         "ensure_generation_is",
         "where",
@@ -223,7 +229,7 @@ def test_uncertain_or_infrastructure_error_is_not_retried(
 ) -> None:
     session = mock_session()
     store = AerospikeByteStore(session, namespace="test_sc", set_name="unit")
-    builder = session.replace.return_value
+    builder = session.session_for.return_value.replace.return_value
     for method in (
         "put",
         "never_expire",

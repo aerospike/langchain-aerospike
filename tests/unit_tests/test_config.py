@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import timedelta
 from typing import cast
 
 import pytest
+from aerospike_sdk.policy import Behavior, Mode, OpKind, OpShape, Settings
 from aerospike_sdk.sync import Session, TransactionalSession
 
 from langchain_aerospike_kv import AerospikeByteStore
@@ -46,7 +49,7 @@ def test_all_nodes_must_report_capability() -> None:
     session = mock_session()
     session.info.return_value.info_on_all_nodes.side_effect = [
         {"node": {}},
-        {"node": {"build": "8.1.3"}, "other": {"build": "8.1.3"}},
+        {"node": {"build": "8.2.1.0"}, "other": {"build": "8.2.1.0"}},
     ]
     with pytest.raises(ValueError, match="every cluster node"):
         namespace_record_limit(session, "test_sc")
@@ -93,7 +96,62 @@ def test_constructor_retains_caller_session_without_connect_or_close() -> None:
     assert store._session is session
     assert store._record_limit == 1_048_576
     session.info.assert_called_once_with()
-    assert all(call[0].startswith("info") for call in session.mock_calls)
+    session.session_for.assert_called_once_with(store._inline_session.behavior)
+    assert session.mock_calls[-1][0] == "session_for"
+    assert all(call[0].startswith("info") for call in session.mock_calls[:-1])
+
+
+def test_inline_behavior_disables_sc_write_retries_without_mutating_caller() -> None:
+    timeout = timedelta(milliseconds=500)
+    caller = Behavior.DEFAULT.derive_with_changes(
+        "test_inline_retry_scope",
+        writes_point=Settings(max_retries=4, total_timeout=timeout),
+        writes_batch=Settings(max_retries=6, total_timeout=timeout),
+        reads_sc=Settings(max_retries=3),
+        system_txn_roll=Settings(max_retries=7),
+    )
+    session = mock_session(behavior=caller)
+    store = AerospikeByteStore(session, namespace="test_sc", set_name="unit")
+    child = store._inline_session.behavior
+    assert store._inline_session is not session
+    assert session.behavior is caller
+    assert child.parent is caller
+    for shape, retries in [(OpShape.POINT, 4), (OpShape.BATCH, 6)]:
+        settings = caller.get_settings(OpKind.WRITE_RETRYABLE, shape, Mode.SC)
+        assert settings.max_retries == retries
+        assert settings.total_timeout == timeout
+        assert child.get_settings(OpKind.WRITE_RETRYABLE, shape, Mode.SC) == replace(
+            settings, max_retries=0
+        )
+        for kind in (OpKind.READ, OpKind.WRITE_NON_RETRYABLE):
+            assert child.get_settings(kind, shape, Mode.SC) == caller.get_settings(
+                kind, shape, Mode.SC
+            )
+    assert child.get_txn_roll_settings() == caller.get_txn_roll_settings()
+
+
+def test_inline_behavior_is_reused_per_parent_identity() -> None:
+    name = "test_inline_behavior_reuse"
+    parent = Behavior.DEFAULT.derive_with_changes(name)
+    same_named_parent = Behavior.DEFAULT.derive_with_changes(name)
+    first = AerospikeByteStore(
+        mock_session(behavior=parent), namespace="test_sc", set_name="first"
+    )
+    second = AerospikeByteStore(
+        mock_session(behavior=parent), namespace="test_sc", set_name="second"
+    )
+    other = AerospikeByteStore(
+        mock_session(behavior=same_named_parent), namespace="test_sc", set_name="other"
+    )
+
+    child = first._inline_session.behavior
+    other_child = other._inline_session.behavior
+    assert first._inline_session is not second._inline_session
+    assert second._inline_session.behavior is child
+    assert parent.children == [child]
+    assert same_named_parent.children == [other_child]
+    assert other_child is not child
+    assert other_child.name != child.name
 
 
 def test_configuration_types() -> None:

@@ -5,7 +5,7 @@ import subprocess
 from unittest.mock import MagicMock
 
 import pytest
-from aerospike_native.exceptions import ConnectionError as ClientConnectionError
+from aerospike_sdk import ConnectionError as SdkConnectionError
 from aerospike_sdk import InvalidNodeError, RecordNotFoundError
 
 from tests import local_server
@@ -141,7 +141,7 @@ def test_tcp_ready_but_server_starting(
     cluster = MagicMock()
     definition = MagicMock()
     definition.return_value.connect.side_effect = [
-        ClientConnectionError("server starting"),
+        SdkConnectionError("server starting"),
         cluster,
     ]
     monkeypatch.setattr(local_server, "ClusterDefinition", definition)
@@ -157,7 +157,7 @@ def test_tcp_ready_but_server_starting(
         )
         sleep.assert_called_once()
     else:
-        with pytest.raises(ClientConnectionError):
+        with pytest.raises(SdkConnectionError):
             local_server.connect_transport(
                 ServerSettings(), created=False, deadline=float("inf")
             )

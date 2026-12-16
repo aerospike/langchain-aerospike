@@ -142,11 +142,27 @@ generation wrap or delete/recreate ABA. Concurrent inline overwrites do not
 unnecessarily conflict on an earlier observed UUID.
 
 `with_txn(None)` explicitly disables implicit SDK batch transactions. Missing
-and filtered-out results are requested, drained, and checked. Successful keys
-are not replayed; only definite condition failures enter the bounded MRT
-fallback. Unknown/in-doubt outcomes and infrastructure errors propagate and can
-prevent subsequent transactional work. Uncertain errors take precedence over
-definite errors from another row.
+and filtered-out results are requested, drained, and checked. SDK 1.1.0
+uses zero-based positions for keyed read and mutation results, including
+position zero for a single-key request. Successful native keys are not replayed;
+only definite condition failures enter the bounded MRT fallback. SDK 1.1.0
+classifies inline replacements and deletes as retryable even with the filter:
+after a lost reply, the same guard could match a newer value written by another
+caller. To prevent that replay, each store binds its own shared-client child
+session for standalone inline mutations. Stores with the same caller `Behavior`
+object reuse one derived behavior with `writes_retryable=Settings(max_retries=0)`,
+covering both point commands and the batch retry budget. The SDK retains
+registered behaviors, so the store looks up the parent's child under a lock at
+construction, not during mutations. The reserved `_langchain_aerospike_kv_inline_`
+name prefix is internal and not a config-file target; child names use parent
+identity so distinct parents with the same name do not collide. Other settings
+inherit from the caller's behavior, including SDK refreshes of that behavior.
+Reads and explicit MRT continue to use the caller session unchanged.
+
+A lost reply can still leave the outcome unknown. Reported unknown/in-doubt
+outcomes and infrastructure errors propagate and can prevent subsequent
+transactional work. Uncertain errors take precedence over definite errors
+from another row.
 
 A recognized inline root may have its corrupt old payload/UUID replaced or
 deleted without decoding it, as with Redis replacing an opaque value. Reads
@@ -180,9 +196,11 @@ The new-payload budget does **not** bound old-chunk cleanup, metadata,
 transaction-monitor overhead, replication, or application memory. The
 [performance revision](PERFORMANCE.md) records the design and validation scope.
 
-SDK mutation retries use at most five attempts with a 10 ms pause between
-retries. A refused native inline attempt may precede those callback attempts;
-there is no preliminary metadata lookup on the ordinary inline path.
+Explicit MRT requests use a budget of five SDK attempts and a base retry
+pause of 10 ms. SDK 1.1.0 uses any remaining attempts to retry a retryable
+in-doubt commit on the same transaction without re-running the callback. A
+refused native inline attempt may precede the MRT request; there is no
+preliminary metadata lookup on the ordinary inline path.
 These fallback cases can do more work than directly entering MRT. Errors still
 surface on exhaustion. MRT needs an SC namespace;
 a sequence of independent batch writes is not an alternative for atomic
@@ -240,13 +258,16 @@ Names are validated before network inspection: the namespace is limited to
 31 UTF-8 bytes and the set name to 63 UTF-8 bytes. Both must be nonempty and
 NUL-free; namespaces must also exclude info-command delimiters. These are
 byte limits, not character counts (see [Aerospike system limits](https://aerospike.com/docs/database/reference/limitations)).
-The dependency is pinned to the released `aerospike-sdk==1.0.0`; this byte
-store uses no vector features and requires no SDK development branch.
+The dependency is pinned to the released `aerospike-sdk==1.1.0`, which depends
+on `aerospike-native==1.1.0`. The SDK supports Aerospike Database 8.2.0 or
+later. The SDK's vector and Top-K floor is 8.2.1 on every node; it does not
+apply to this byte store, which uses no vector features or development branch.
 
 For each discovered node, construction requires:
 
-- A decimal server build major of at least 8 (a capability gate, not a full
-  SDK/server compatibility certification).
+- A decimal server build major of at least 8. This remains an MRT capability
+  check, not an SDK support-version check. A pre-8.2.0 build can pass this
+  check without being supported by the SDK.
 - `strong-consistency=true`, `disable-mrt-writes=false`.
 - `unavailable_partitions=0`, `dead_partitions=0`, `stop_writes=false`,
   `clock_skew_stop_writes=false`.
@@ -338,6 +359,14 @@ subclasses unchanged sync/async standard contract tests and exercises real
 commit, numeric chunk order, grow/shrink/delete cleanup, never-expire writes,
 post-write abort, failed commit, per-row conflicts, deterministic concurrency,
 and literal Unicode/NUL prefix semantics.
+
+The 1.1.0 migration with inline retry suppression passed 166 network-disabled
+unit tests and 108 real SC integration tests with zero skips, using SDK/native
+1.1.0, Python 3.12, and an isolated Enterprise 8.2.1.0 container. This run included
+the helper's real MRT commit/abort/cleanup probe and a single-key result-index
+regression test. Retry-policy tests check point and batch settings and session
+routing, as well as behavior reuse by parent identity. Validation does not inject
+dropped replies to exercise lost-ACK or in-doubt commit behavior.
 
 These are single-node, file-backed Enterprise SC functional checks, not
 production SC/MRT, failover, process-crash recovery, performance, or

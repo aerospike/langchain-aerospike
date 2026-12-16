@@ -5,7 +5,11 @@ from unittest.mock import MagicMock
 import pytest
 from aerospike_sdk import AerospikeError, ErrorStrategy, RecordResult, ResultCode
 
-from langchain_aerospike_kv._io import check_write_results, read_records
+from langchain_aerospike_kv._io import (
+    check_write_results,
+    conditional_conflicts,
+    read_records,
+)
 from langchain_aerospike_kv._schema import BATCH_RECORDS
 from tests.unit_tests._helpers import DATASET, missing, mock_session, row, stream
 
@@ -46,13 +50,13 @@ def test_read_batches_and_projects_cleanup_metadata() -> None:
     second.close.assert_called_once()
 
 
-@pytest.mark.parametrize("index", [-1, 0])
-def test_single_record_index_variants(index: int) -> None:
+def test_single_record_index_is_zero() -> None:
     session = mock_session()
     query = session.query.return_value.include_missing_keys.return_value
-    query.execute.return_value = stream([row({}, index=index)])
+    query.execute.return_value = stream([row({})])
     assert read_records(session, DATASET, ["key"]) == [{}]
-    check_write_results(stream([row(index=index)]), 1)
+    check_write_results(stream([row()]), 1)
+    assert conditional_conflicts(stream([row()]), 1) == set()
 
 
 @pytest.mark.parametrize("operation", ["read", "write"])
@@ -76,21 +80,31 @@ def test_per_row_failures_propagate_and_close(operation: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "rows", [[], [row({}, index=0), row({}, index=0)], [row({}, index=9)]]
+    ("rows", "keys"),
+    [
+        ([], ["a", "b"]),
+        ([row({}, index=0), row({}, index=0)], ["a", "b"]),
+        ([row({}, index=9)], ["a", "b"]),
+        ([row({}, index=-1)], ["a"]),
+    ],
 )
 def test_invalid_or_missing_result_positions_are_errors(
-    rows: list[RecordResult],
+    rows: list[RecordResult], keys: list[str]
 ) -> None:
     result_stream = stream(rows)
     with pytest.raises(RuntimeError):
-        check_write_results(result_stream, 2)
+        check_write_results(result_stream, len(keys))
+    result_stream.close.assert_called_once()
+    result_stream = stream(rows)
+    with pytest.raises(RuntimeError):
+        conditional_conflicts(result_stream, len(keys))
     result_stream.close.assert_called_once()
     session = mock_session()
     result_stream = stream(rows)
     query = session.query.return_value.include_missing_keys.return_value
     query.execute.return_value = result_stream
     with pytest.raises(RuntimeError):
-        read_records(session, DATASET, ["a", "b"])
+        read_records(session, DATASET, keys)
     result_stream.close.assert_called_once()
 
 

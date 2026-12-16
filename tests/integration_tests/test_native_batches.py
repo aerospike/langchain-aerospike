@@ -19,6 +19,22 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.integration
 
 
+def test_single_key_results_are_zero_indexed(live_store: LiveStore) -> None:
+    # These paths validate an SDK result index of zero even on a miss or when
+    # the inline write is filtered out and needs a transactional fallback.
+    store = live_store.store
+    assert store.mget(["key"]) == [None]
+    store.mdelete(["key"])
+    store.mset([("key", b"inline")])
+    assert store.mget(["key"]) == [b"inline"]
+    store.mset([("key", b"c" * (CHUNK_SIZE + 1))])
+    store.mset([("key", b"replaced")])
+    assert store.mget(["key"]) == [b"replaced"]
+    store.mdelete(["key"])
+    assert store.mget(["key"]) == [None]
+    assert live_store.rows() == []
+
+
 class BatchRaceStore(AerospikeByteStore):
     rival: AerospikeByteStore
     raced = False

@@ -50,12 +50,9 @@ def test_mget_batches_unique_roots_preserving_order(
     read = MagicMock(return_value=[second, None, first])
     monkeypatch.setattr("langchain_aerospike_kv.stores.read_records", read)
     assert store.mget(["b", "missing", "a", "b"]) == [b"", None, b"\0\xff", b""]
-    assert read.call_args_list[0].args[2] == [
-        root_id("b"),
-        root_id("missing"),
-        root_id("a"),
-    ]
-    assert read.call_count == 1
+    read.assert_called_once_with(
+        store._session, store._dataset, [root_id("b"), root_id("missing"), root_id("a")]
+    )
 
 
 def test_mget_numeric_chunks_beyond_ten(
@@ -66,7 +63,11 @@ def test_mget_numeric_chunks_beyond_ten(
     read = MagicMock(side_effect=[[bins], chunks])
     monkeypatch.setattr("langchain_aerospike_kv.stores.read_records", read)
     assert store.mget(["key", "key"]) == [payload, payload]
-    assert read.call_args_list[1].args[2] == chunk_ids("key", 0, len(chunks))
+    assert read.call_args_list[1].args == (
+        store._session,
+        store._dataset,
+        chunk_ids("key", 0, len(chunks)),
+    )
 
 
 @pytest.mark.parametrize("replacement", [b"inline", None, b"x" * (CHUNK_SIZE + 1)])
@@ -270,6 +271,8 @@ def test_yield_keys_is_lazy_generator_closing_stream(
     assert isgenerator(iterator)
     session.query.assert_not_called()
     assert next(iterator) == "a[*]\0☃"
+    session.query.assert_called_once_with(store._dataset)
+    session.session_for.return_value.query.assert_not_called()
     assert isinstance(query.where.call_args.args[0], Exp)
     query.bins.assert_called_once_with(["key"])
     assert query.with_hint.call_args.args[0].allow_scans_with_where

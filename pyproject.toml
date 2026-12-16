@@ -21,7 +21,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
-    "aerospike-sdk==1.0.0",
+    "aerospike-sdk==1.1.0",
     "langchain-core>=1.4.7,<2.0.0",
 ]
 
@@ -68,10 +68,6 @@ strict = true
 module = ["aerospike_sdk", "aerospike_sdk.*"]
 # Retain SDK types without checking the SDK's own implementation under strict mode.
 follow_imports = "silent"
-
-[[tool.mypy.overrides]]
-module = ["aerospike_native.exceptions"]
-ignore_missing_imports = true
 
 [tool.ruff]
 target-version = "py311"

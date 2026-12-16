@@ -34,9 +34,7 @@ def read_records(
         seen: set[int] = set()
         try:
             for row in stream:
-                # SDK single-record success rows use the unspecified index
-                # sentinel (-1); single-record errors may instead use zero.
-                index = 0 if len(batch) == 1 and row.index == -1 else row.index
+                index = row.index
                 if not 0 <= index < len(batch) or index in seen:
                     msg = "Invalid or duplicate SDK batch result index."
                     raise RuntimeError(msg)
@@ -60,7 +58,7 @@ def check_write_results(stream: RecordStream, expected: int) -> None:
     try:
         for row in stream:
             row.or_raise()
-            index = 0 if expected == 1 and row.index == -1 else row.index
+            index = row.index
             if not 0 <= index < expected or index in seen:
                 msg = "Invalid or duplicate SDK mutation result index."
                 raise RuntimeError(msg)
@@ -81,7 +79,7 @@ def conditional_conflicts(
     failure: AerospikeError | None = None
     try:
         for row in stream:
-            index = 0 if expected == 1 and row.index == -1 else row.index
+            index = row.index
             if not 0 <= index < expected or index in seen:
                 msg = "Invalid or duplicate SDK conditional mutation result index."
                 raise RuntimeError(msg)

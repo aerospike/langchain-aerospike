@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from aerospike_native.exceptions import ConnectionError as ClientConnectionError
 from aerospike_sdk import AerospikeError, DataSet, RecordNotFoundError
 from aerospike_sdk import ConnectionError as SdkConnectionError
 from aerospike_sdk.sync import ClusterDefinition
@@ -30,7 +29,7 @@ if TYPE_CHECKING:
     from aerospike_sdk.sync import Cluster, Session
 
 PACKAGE = Path(__file__).resolve().parents[1]
-IMAGE = "aerospike/aerospike-server-enterprise:latest"
+IMAGE = "aerospike/aerospike-server-enterprise:8.2.1.0"
 OWNER_LABEL = "langchain.aerospike-kv.test-owner"
 logger = logging.getLogger(__name__)
 
@@ -142,7 +141,7 @@ def connect_transport(
         if reachable(settings):
             try:
                 return ClusterDefinition(settings.host, settings.port).connect()
-            except (SdkConnectionError, ClientConnectionError):
+            except SdkConnectionError:
                 if not created or time.monotonic() >= deadline:
                     raise
         elif not created or time.monotonic() >= deadline:
