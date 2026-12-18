@@ -65,8 +65,8 @@ The script runs with these environment variables available:
 
 ## Multi-Platform Builds
 
-To build for multiple distros/architectures, add `matrix-json` to the cicd job
-(see the comments in `cicd-standard.yaml` for examples):
+To build for multiple distros/architectures, extend `matrix-json` in the
+`artifacts-cicd` job of `release.yml`:
 
 ```yaml
 matrix-json: >-
@@ -76,18 +76,24 @@ matrix-json: >-
   ]}
 ```
 
-## Versioning
+## Versioning and Releases
 
-The CI/CD pipeline uses the `extract-version-from-tag` action to determine the
-artifact version. During setup you choose one of two strategies:
+Releases are built by `.github/workflows/release.yml`, which builds the sdist
+and wheel, GPG-signs them, and deploys them to JFrog (project `connect`).
 
-- **VERSION file** (default): The version is read from the `VERSION` file at
-  the repo root. Update this file when you want to bump the version.
-- **Git tags**: The version is extracted from git tags (e.g., `v1.2.3` becomes
-  `1.2.3`). Push a tag to trigger a versioned release.
-
-You can switch strategies at any time: delete the VERSION file to use tags, or
-create one to override tags.
+- **Source of truth:** `[project].version` in `pyproject.toml`. The `VERSION`
+  file is kept as a mirror of it; the workflow fails if the two disagree, so
+  bump both together.
+- **Release:** merge the version bump to `main`, then push a signed tag that
+  matches it: `git tag -s v1.2.3 -m "v1.2.3" && git push origin v1.2.3`. The
+  workflow checks the tag against `pyproject.toml`, creates the JFrog release
+  bundle and promotes it to DEV and TEST. Promote TEST to PROD in JFrog to
+  publish to PyPI.
+- **Dev build:** run the workflow manually (`workflow_dispatch`) on any branch.
+  It deploys `<version>.dev<run number>` and creates no bundle. Tick `dry-run`
+  to build and sign without uploading.
+- **Pull requests** that touch the workflow, `pyproject.toml` or `VERSION` run
+  a dry-run build.
 
 ## Dependabot
 
@@ -151,9 +157,8 @@ If you cannot run the script, configure these settings manually:
 
 ## Workflows Overview
 
-| Workflow               | Trigger           | Purpose                                           |
-| ---------------------- | ----------------- | ------------------------------------------------- |
-| `cicd-standard.yaml`   | _(commented out)_ | Standard orchestrated build/sign/deploy pipeline  |
-| `cicd-composable.yaml` | _(commented out)_ | Composable pipeline with custom inter-stage steps |
-| `pr-hygiene.yml`       | Pull requests     | Validate JIRA ticket reference in PR title        |
-| `trunk.yml`            | Push to main, PRs | Trunk Check linting                               |
+| Workflow         | Trigger           | Purpose                                     |
+| ---------------- | ----------------- | ------------------------------------------- |
+| `release.yml`    | `v*` tags, manual | Build, sign and deploy the package to JFrog |
+| `pr-hygiene.yml` | Pull requests     | Validate JIRA ticket reference in PR title  |
+| `trunk.yml`      | Push to main, PRs | Trunk Check linting                         |
